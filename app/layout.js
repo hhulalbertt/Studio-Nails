@@ -1,5 +1,7 @@
+import './globals.css';
+
 export const metadata = {
-  title: 'HL Studio – bun Bun si ieftin',
+  title: 'HL Studio – Bun Bun si ieftin',
   description: 'Încarcă o poză cu mâna ta și descrie unghiile dorite.',
 };
 
