@@ -13,11 +13,13 @@ export async function POST(req) {
       return Response.json({ error: 'Lipsesc poza sau descrierea.' }, { status: 400 });
     }
 
-    const token = process.env.CLOUDFLARE_API_TOKEN;
-    const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+    // Cheia vizitatorului are prioritate; dacă lipsește, se folosește cheia site-ului din Vercel
+    const token = req.headers.get('x-cf-token')?.trim() || process.env.CLOUDFLARE_API_TOKEN;
+    const accountId = req.headers.get('x-cf-account')?.trim() || process.env.CLOUDFLARE_ACCOUNT_ID;
+
     if (!token || !accountId) {
       return Response.json(
-        { error: 'Lipsesc CLOUDFLARE_API_TOKEN sau CLOUDFLARE_ACCOUNT_ID în Vercel.' },
+        { error: 'Serviciul nu este configurat momentan. Adaugă un token Cloudflare mai jos.' },
         { status: 500 }
       );
     }
@@ -40,15 +42,35 @@ export async function POST(req) {
 
     const contentType = res.headers.get('content-type') || '';
 
-    if (contentType.startsWith('image/')) {
+    if (res.ok && contentType.startsWith('image/')) {
       const buf = Buffer.from(await res.arrayBuffer());
       return Response.json({ image: `data:${contentType};base64,${buf.toString('base64')}` });
     }
 
-    const json = await res.json();
+    const raw = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(raw);
+    } catch {
+      json = null;
+    }
 
-    if (!res.ok || json.success === false) {
-      const msg = json?.errors?.[0]?.message || 'Eroare de la Cloudflare.';
+    if (!res.ok || json?.success === false) {
+      const firstError = json?.errors?.[0];
+
+      // Cota gratuită zilnică epuizată (codul 3036)
+      if (firstError?.code === 3036 || /3036|daily free allocation/i.test(raw)) {
+        return Response.json(
+          {
+            quota: true,
+            error:
+              'Limita zilnică de generări a site-ului a fost atinsă. Poți continua adăugând propriul tău token Cloudflare. Costurile sunt ale contului tău, iar cheia rămâne doar în browserul tău.',
+          },
+          { status: 429 }
+        );
+      }
+
+      const msg = firstError?.message || 'Eroare de la Cloudflare. Încearcă din nou.';
       return Response.json({ error: msg }, { status: 500 });
     }
 
@@ -59,6 +81,6 @@ export async function POST(req) {
 
     return Response.json({ image: `data:image/png;base64,${b64}` });
   } catch (err) {
-    return Response.json({ error: String(err?.message || err) }, { status: 500 });
+    return Response.json({ error: 'A apărut o eroare neașteptată.' }, { status: 500 });
   }
 }
