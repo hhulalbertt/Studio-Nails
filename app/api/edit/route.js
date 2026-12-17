@@ -22,7 +22,7 @@ export async function POST(req) {
       );
     }
 
-    const base64 = imageB64.replace(/^data:image\/\w+;base64,/, '');
+    const base64 = imageB64.includes(',') ? imageB64.split(',').pop() : imageB64;
     const imageBytes = Buffer.from(base64, 'base64');
 
     const form = new FormData();
