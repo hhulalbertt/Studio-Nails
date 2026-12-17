@@ -9,6 +9,10 @@ function dataUrlToBlob(dataUrl) {
   return new Blob([Buffer.from(match[2], 'base64')], { type: match[1] });
 }
 
+function isValidAccountId(id) {
+  return typeof id === 'string' && /^[a-f0-9]{32}$/i.test(id.trim());
+}
+
 function isQuotaError(text) {
   const t = (text || '').toLowerCase();
   return t.includes('3036') || t.includes('daily free allocation');
@@ -68,6 +72,9 @@ function json(data, status = 200) {
   return Response.json(data, { status });
 }
 
+const KEY_PANEL_MESSAGE =
+  'Limita zilnică gratuită a site-ului a fost atinsă. Poți continua adăugând propria cheie Cloudflare.';
+
 export async function POST(request) {
   let body;
   try {
@@ -91,20 +98,16 @@ export async function POST(request) {
   const userToken = request.headers.get('x-cf-token');
   const userAccount = request.headers.get('x-cf-account');
 
-  if (!siteToken && !userToken) {
-    return json({ error: 'Serviciul nu este configurat. Adaugă o cheie Cloudflare.' }, 500);
-  }
-
   // 1. Cheia site-ului (din Vercel)
-  if (siteToken && siteAccount) {
-    const attempt = await callCloudflare(siteToken, siteAccount, prompt, imageBlob);
+  if (siteToken && isValidAccountId(siteAccount)) {
+    const attempt = await callCloudflare(siteToken, siteAccount.trim(), prompt, imageBlob);
     if (attempt.ok) return json({ image: attempt.image });
     if (!attempt.quota) return json({ error: attempt.error }, 502);
   }
 
-  // 2. Limita site-ului a fost atinsă: încercăm cu cheia vizitatorului
-  if (userToken && userAccount) {
-    const attempt = await callCloudflare(userToken, userAccount, prompt, imageBlob);
+  // 2. Limita site-ului a fost atinsă sau lipsește: încercăm cu cheia vizitatorului
+  if (userToken && isValidAccountId(userAccount)) {
+    const attempt = await callCloudflare(userToken, userAccount.trim(), prompt, imageBlob);
     if (attempt.ok) return json({ image: attempt.image, usingOwnKey: true });
     if (attempt.quota) {
       return json(
@@ -116,11 +119,5 @@ export async function POST(request) {
   }
 
   // 3. Nu există cheie disponibilă: cerem vizitatorului să adauge una
-  return json(
-    {
-      error: 'Limita zilnică gratuită a site-ului a fost atinsă. Poți continua adăugând propria cheie Cloudflare.',
-      quota: true,
-    },
-    429
-  );
+  return json({ error: KEY_PANEL_MESSAGE, quota: true }, 429);
 }
