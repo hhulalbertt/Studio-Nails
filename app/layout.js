@@ -1,7 +1,5 @@
-import './globals.css';
-
 export const metadata = {
-  title: 'Nail Studio – Încearcă unghiile virtual',
+  title: 'HL Studio – bun Bun si ieftin',
   description: 'Încarcă o poză cu mâna ta și descrie unghiile dorite.',
 };
 
