@@ -1,6 +1,5 @@
 'use client';
-
-import { useState, useRef, useEffect } from 'react';
+import { useState } from 'react';
 
 const SHAPES = ['Migdală', 'Pătrată', 'Ovală', 'Coffin', 'Stiletto', 'Rotundă'];
 const LENGTHS = ['Scurte', 'Medii', 'Lungi'];
@@ -8,61 +7,35 @@ const FINISHES = ['Lucios', 'Mat', 'Glitter', 'Chrome', 'French', 'Ombre'];
 const ART = ['Fără', 'Floricele', 'Stele', 'Marmură', 'Leopard', 'Minimalist'];
 const COLORS = ['#e11d48', '#f472b6', '#fb7185', '#ffffff', '#000000', '#7c3aed', '#0ea5e9', '#22c55e', '#f59e0b', '#c0a080'];
 
-const DEFAULT_OPTS = {
-  shape: 'Migdală',
-  length: 'Medii',
-  finish: 'Lucios',
-  art: 'Fără',
-  color: '#e11d48',
-};
-
-// Redimensionează imaginea ca să rămână sub limita de upload a Vercel
-function compressImage(file) {
+function compressImage(file, max = 512) {
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const scale = Math.min(1, 1536 / Math.max(img.width, img.height));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
-      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-      URL.revokeObjectURL(url);
-      resolve(canvas.toDataURL('image/jpeg', 0.92));
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const s = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * s);
+        c.height = Math.round(img.height * s);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.9));
+      };
+      img.onerror = reject;
+      img.src = reader.result;
     };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error('Nu am putut citi imaginea.'));
-    };
-    img.src = url;
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
   });
-}
-
-function buildPrompt(opts, userText) {
-  const lines = [
-    'Edit this photo of a human hand. Change ONLY the fingernails.',
-    'Keep the skin, fingers, hand pose, jewelry, lighting, shadows, background and photo realism exactly the same.',
-    `Nails shape: ${opts.shape}. Length: ${opts.length}. Base color: ${opts.color}. Finish: ${opts.finish}.`,
-  ];
-  if (opts.art !== 'Fără') lines.push(`Nail art design: ${opts.art}.`);
-  if (userText) lines.push(`Extra request from the user (in Romanian): ${userText}`);
-  lines.push('Make the nails look natural, realistic and professionally manicured, with clean cuticle edges.');
-  return lines.join('\n');
 }
 
 function Chips({ label, items, value, onChange }) {
   return (
-    <div className="opt-group">
-      <label>{label}</label>
+    <div className="group">
+      <h3>{label}</h3>
       <div className="chips">
-        {items.map((item) => (
-          <button
-            key={item}
-            type="button"
-            className={`chip ${value === item ? 'active' : ''}`}
-            onClick={() => onChange(item)}
-          >
-            {item}
+        {items.map((i) => (
+          <button key={i} className={`chip ${value === i ? 'on' : ''}`} onClick={() => onChange(i)}>
+            {i}
           </button>
         ))}
       </div>
@@ -71,200 +44,117 @@ function Chips({ label, items, value, onChange }) {
 }
 
 export default function Home() {
-  const [original, setOriginal] = useState(null);
-  const [current, setCurrent] = useState(null);
-  const [messages, setMessages] = useState([
-    {
-      role: 'bot',
-      text: 'Salut! Încarcă o poză cu mâna ta (de preferat cu unghiile bine vizibile), alege opțiunile și scrie-mi ce unghii vrei.',
-    },
-  ]);
-  const [input, setInput] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [opts, setOpts] = useState(DEFAULT_OPTS);
-  const fileRef = useRef(null);
-  const chatEndRef = useRef(null);
+  const [photo, setPhoto] = useState(null);
+  const [result, setResult] = useState(null);
+  const [shape, setShape] = useState('Ovală');
+  const [length, setLength] = useState('Medii');
+  const [finish, setFinish] = useState('Lucios');
+  const [art, setArt] = useState('Fără');
+  const [color, setColor] = useState('#f5f0e6');
+  const [text, setText] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
 
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, busy]);
-
-  const setOpt = (key) => (value) => setOpts((o) => ({ ...o, [key]: value }));
-
-  async function handleFile(file) {
-    if (!file || !file.type.startsWith('image/')) return;
-    try {
-      const dataUrl = await compressImage(file);
-      setOriginal(dataUrl);
-      setCurrent(dataUrl);
-      setMessages((m) => [
-        ...m,
-        { role: 'bot', text: 'Poza este încărcată. Acum descrie unghiile dorite sau alege opțiunile din stânga.' },
-      ]);
-    } catch (e) {
-      setMessages((m) => [...m, { role: 'bot', text: e.message, error: true }]);
-    }
+  async function onFile(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPhoto(await compressImage(file));
+    setResult(null);
   }
 
-  async function send() {
-    const text = input.trim();
-    if (busy) return;
-    if (!current) {
-      setMessages((m) => [...m, { role: 'bot', text: 'Încarcă mai întâi o poză cu mâna ta.', error: true }]);
-      return;
-    }
+  function buildPrompt() {
+    const parts = [
+      `nail shape ${shape}`,
+      `length ${length}`,
+      `finish ${finish}`,
+      `color ${color}`,
+      art !== 'Fără' ? `nail art ${art}` : '',
+      text,
+      'keep the hand exactly the same, realistic, luxury nail photography',
+    ];
+    return parts.filter(Boolean).join(', ');
+  }
 
-    setMessages((m) => [...m, { role: 'user', text: text || 'Aplică opțiunile selectate.' }]);
-    setInput('');
-    setBusy(true);
-
+  async function generate() {
+    const source = result || photo; // continues from the last result for step-by-step changes
+    if (!source) return setError('Încarcă o poză întâi.');
+    setLoading(true);
+    setError('');
     try {
       const res = await fetch('/api/edit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image: current, prompt: buildPrompt(opts, text) }),
+        body: JSON.stringify({ image: source, prompt: buildPrompt() }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Eroare necunoscută.');
-
-      setCurrent(data.image);
-      setMessages((m) => [
-        ...m,
-        { role: 'bot', text: 'Gata! Iată rezultatul. Poți cere modificări în continuare.', image: data.image },
-      ]);
-    } catch (e) {
-      setMessages((m) => [...m, { role: 'bot', text: `Nu am reușit: ${e.message}`, error: true }]);
+      if (!res.ok) throw new Error(data.error || 'Eroare necunoscută');
+      setResult(data.image);
+    } catch (err) {
+      setError('Nu am reușit: ' + err.message);
     } finally {
-      setBusy(false);
+      setLoading(false);
     }
-  }
-
-  function resetToOriginal() {
-    setCurrent(original);
-    setMessages((m) => [...m, { role: 'bot', text: 'Am revenit la poza originală.' }]);
   }
 
   return (
     <main className="wrap">
-      <header>
-        <h1>Nail Studio</h1>
-        <p>Vezi cum ți-ar sta manichiura înainte să mergi la salon</p>
+      <header className="hero">
+        <p className="eyebrow">Atelier de unghii</p>
+        <h1>HL Studio</h1>
+        <p className="credit">by hhul.albertt</p>
       </header>
 
-      <div className="grid">
-        <section className="panel">
-          <div
-            className="dropzone"
-            onClick={() => fileRef.current?.click()}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              handleFile(e.dataTransfer.files?.[0]);
-            }}
-          >
-            {current ? (
-              <img src={current} alt="Mâna ta" />
-            ) : (
-              <div className="hint">
-                <strong>Trage poza aici</strong>
-                sau apasă pentru a alege o fotografie cu mâna ta
-              </div>
-            )}
-          </div>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="image/*"
-            hidden
-            onChange={(e) => handleFile(e.target.files?.[0])}
-          />
+      <section className="grid">
+        <div className="panel">
+          <label className="drop">
+            {photo ? <img src={photo} alt="Mâna ta" /> : <span>Încarcă o poză cu mâna ta</span>}
+            <input type="file" accept="image/*" hidden onChange={onFile} />
+          </label>
 
-          <div className="actions">
-            <button className="btn" type="button" onClick={() => fileRef.current?.click()}>
-              {current ? 'Schimbă poza' : 'Încarcă poza'}
-            </button>
-            {original && current !== original && (
-              <button className="btn" type="button" onClick={resetToOriginal}>
-                Revino la original
-              </button>
-            )}
-            {current && (
-              <a className="btn primary" href={current} download="unghii.png">
-                Descarcă
-              </a>
-            )}
-          </div>
+          <Chips label="Forma" items={SHAPES} value={shape} onChange={setShape} />
+          <Chips label="Lungimea" items={LENGTHS} value={length} onChange={setLength} />
+          <Chips label="Finisaj" items={FINISHES} value={finish} onChange={setFinish} />
+          <Chips label="Nail art" items={ART} value={art} onChange={setArt} />
 
-          <Chips label="Formă" items={SHAPES} value={opts.shape} onChange={setOpt('shape')} />
-          <Chips label="Lungime" items={LENGTHS} value={opts.length} onChange={setOpt('length')} />
-          <Chips label="Finisaj" items={FINISHES} value={opts.finish} onChange={setOpt('finish')} />
-          <Chips label="Nail art" items={ART} value={opts.art} onChange={setOpt('art')} />
-
-          <div className="opt-group">
-            <label>Culoare</label>
-            <div className="swatches">
+          <div className="group">
+            <h3>Culoare</h3>
+            <div className="chips">
               {COLORS.map((c) => (
                 <button
                   key={c}
-                  type="button"
-                  className={`swatch ${opts.color === c ? 'active' : ''}`}
-                  style={{ background: c }}
-                  onClick={() => setOpt('color')(c)}
-                  aria-label={`Culoare ${c}`}
+                  aria-label={c}
+                  onClick={() => setColor(c)}
+                  style={{ width: 32, height: 32, borderRadius: '50%', background: c, border: color === c ? '2px solid #d4af37' : '1px solid #444', cursor: 'pointer' }}
                 />
               ))}
-              <input
-                type="color"
-                value={opts.color}
-                onChange={(e) => setOpt('color')(e.target.value)}
-              />
             </div>
           </div>
-        </section>
 
-        <section className="panel chat">
-          <div className="messages">
-            {messages.map((m, i) => (
-              <div key={i} className={`msg ${m.role} ${m.error ? 'error' : ''}`}>
-                <p>{m.text}</p>
-                {m.image && <img src={m.image} alt="Rezultat" />}
-              </div>
-            ))}
-            {busy && (
-              <div className="msg bot">
-                <div className="typing">
-                  <span /><span /><span />
-                </div>
-              </div>
-            )}
-            <div ref={chatEndRef} />
-          </div>
+          <textarea
+            placeholder="Descrie unghiile dorite…"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+          />
+          <button className="btn gold" onClick={generate} disabled={loading}>
+            {loading ? 'Se generează…' : result ? 'Aplică modificarea' : 'Generează'}
+          </button>
+          {error && <p className="error">{error}</p>}
+        </div>
 
-          <form
-            className="composer"
-            onSubmit={(e) => {
-              e.preventDefault();
-              send();
-            }}
-          >
-            <textarea
-              rows={2}
-              value={input}
-              placeholder="Ex: unghii lungi ovale roșu-vișiniu cu un pic de sclipici pe degetul inelar"
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  send();
-                }
-              }}
-            />
-            <button className="btn primary" type="submit" disabled={busy}>
-              Trimite
-            </button>
-          </form>
-        </section>
-      </div>
+        <div className="panel result">
+          {result ? (
+            <>
+              <div className="frame">
+                <img src={result} alt="Rezultat" />
+                <span className="wm">by hhul.albertt</span>
+              </div>
+              <a className="btn ghost" href={result} download="hl-studio.jpg">Descarcă</a>
+            </>
+          ) : (
+            <p className="muted">Rezultatul apare aici</p>
+          )}
+        </div>
+      </section>
     </main>
   );
 }
