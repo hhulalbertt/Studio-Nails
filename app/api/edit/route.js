@@ -1,7 +1,7 @@
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
-const MODEL = '@cf/runwayml/stable-diffusion-v1-5-img2img';
+const MODEL = '@cf/stabilityai/stable-diffusion-xl-base-1.0';
 
 export async function POST(req) {
   const token = process.env.CLOUDFLARE_API_TOKEN;
