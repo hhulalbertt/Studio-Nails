@@ -2,261 +2,277 @@
 
 import { useEffect, useState } from 'react';
 
-const SHAPES = [['Migdală', 'almond'], ['Pătrată', 'square'], ['Ovală', 'oval'], ['Coffin', 'coffin'], ['Stiletto', 'stiletto'], ['Rotundă', 'round']];
-const LENGTHS = [['Scurte', 'short'], ['Medii', 'medium'], ['Lungi', 'long']];
-const FINISHES = [['Lucios', 'glossy'], ['Mat', 'matte'], ['Glitter', 'glitter'], ['Chrome', 'chrome'], ['French', 'french tip'], ['Ombre', 'ombre']];
-const ART = [['Fără', ''], ['Floricele', 'flower'], ['Stele', 'star'], ['Marmură', 'marble'], ['Leopard', 'leopard print'], ['Minimalist', 'minimalist']];
+const SHAPES = ['Migdală', 'Pătrată', 'Ovală', 'Coffin', 'Stiletto', 'Rotundă'];
+const LENGTHS = ['Scurte', 'Medii', 'Lungi'];
+const FINISHES = ['Lucios', 'Mat', 'Glitter', 'Chrome', 'French', 'Ombre'];
+const ART = ['Fără', 'Floricele', 'Stele', 'Marmură', 'Leopard', 'Minimalist'];
 const COLORS = ['#e11d48', '#f472b6', '#fb7185', '#ffffff', '#000000', '#7c3aed', '#0ea5e9', '#22c55e', '#f59e0b', '#c0a080'];
 
-// Redimensionează imaginea la maximum 512px (limita modelului Cloudflare)
-function compressImage(file, max = 512) {
+function compressImage(file, maxSide = 512) {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = reject;
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = reject;
-      img.onload = () => {
-        const scale = Math.min(1, max / Math.max(img.width, img.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.9));
-      };
-      img.src = reader.result;
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const w = Math.round(img.width * scale);
+      const h = Math.round(img.height * scale);
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+      URL.revokeObjectURL(url);
+      resolve(canvas.toDataURL('image/jpeg', 0.9));
     };
-    reader.readAsDataURL(file);
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Nu am putut citi poza.'));
+    };
+    img.src = url;
   });
 }
 
-function buildPrompt(o, text) {
-  const parts = ['realistic hand with beautifully manicured nails'];
-  if (o.shape) parts.push(`${o.shape} nail shape`);
-  if (o.length) parts.push(`${o.length} nails`);
-  if (o.finish) parts.push(`${o.finish} finish`);
-  if (o.art) parts.push(`${o.art} nail art`);
-  if (o.color) parts.push(`nail color ${o.color}`);
-  if (text.trim()) parts.push(text.trim());
-  parts.push('keep the hand and skin unchanged, high quality photo');
-  return parts.join(', ');
+function buildPrompt({ shape, length, finish, art, color }, text) {
+  let p = `Realistic manicure on the fingernails of the hand in the photo, keep the hand and skin unchanged. `;
+  p += `Nail shape: ${shape}. Nail length: ${length}. Finish: ${finish}. `;
+  if (art !== 'Fără') p += `Nail art: ${art}. `;
+  if (color) p += `Main color: ${color}. `;
+  p += `User request: ${text}. Detailed nail photography.`;
+  return p;
 }
 
-function Chips({ options, value, onChange }) {
-  return (
-    <div className="chips">
-      {options.map(([label, en]) => (
-        <button
-          key={label}
-          type="button"
-          className={`chip ${value === en ? 'active' : ''}`}
-          onClick={() => onChange(value === en ? '' : en)}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-export default function Page() {
-  const [image, setImage] = useState('');
-  const [result, setResult] = useState('');
-  const [opts, setOpts] = useState({ shape: '', length: '', finish: '', art: '', color: '' });
+export default function Home() {
+  const [image, setImage] = useState(null);
+  const [shape, setShape] = useState('Ovală');
+  const [length, setLength] = useState('Medii');
+  const [finish, setFinish] = useState('Lucios');
+  const [art, setArt] = useState('Fără');
+  const [color, setColor] = useState(null);
   const [text, setText] = useState('');
+  const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [needKey, setNeedKey] = useState(false);
-  const [userToken, setUserToken] = useState('');
-  const [userAccount, setUserAccount] = useState('');
-  const [hasSavedKey, setHasSavedKey] = useState(false);
+
+  const [savedToken, setSavedToken] = useState('');
+  const [savedAccount, setSavedAccount] = useState('');
+  const [tokenInput, setTokenInput] = useState('');
+  const [accountInput, setAccountInput] = useState('');
 
   useEffect(() => {
-    const t = localStorage.getItem('cf_token') || '';
-    const a = localStorage.getItem('cf_account') || '';
-    setUserToken(t);
-    setUserAccount(a);
-    setHasSavedKey(Boolean(t && a));
+    setSavedToken(localStorage.getItem('cf_token') || '');
+    setSavedAccount(localStorage.getItem('cf_account') || '');
   }, []);
 
-  const setOpt = (k, v) => setOpts((o) => ({ ...o, [k]: v }));
-
-  async function onFile(e) {
+  async function handleFile(e) {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
       setImage(await compressImage(file));
-      setResult('');
+      setResult(null);
       setError('');
-    } catch {
-      setError('Nu am putut citi imaginea.');
-    }
-  }
-
-  async function generate(source) {
-    const hasOption = Object.values(opts).some(Boolean);
-    if (!source) {
-      setError('Încarcă mai întâi o poză cu mâna.');
-      return;
-    }
-    if (!hasOption && !text.trim()) {
-      setError('Alege o opțiune sau descrie unghiile dorite.');
-      return;
-    }
-
-    setLoading(true);
-    setError('');
-    setNeedKey(false);
-    try {
-      const headers = { 'Content-Type': 'application/json' };
-      if (userToken) headers['x-cf-token'] = userToken;
-      if (userAccount) headers['x-cf-account'] = userAccount;
-
-      const res = await fetch('/api/edit', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ image: source, prompt: buildPrompt(opts, text) }),
-      });
-      const data = await res.json();
-
-      if (data.quota) {
-        setNeedKey(true);
-        setError(data.error);
-        return;
-      }
-      if (!res.ok) throw new Error(data.error || 'Eroare necunoscută.');
-      setResult(data.image);
     } catch (err) {
-      setError(`Nu am reușit: ${err.message}`);
-    } finally {
-      setLoading(false);
+      setError(err.message);
     }
   }
 
   function saveKey() {
-    localStorage.setItem('cf_token', userToken.trim());
-    localStorage.setItem('cf_account', userAccount.trim());
-    setHasSavedKey(true);
+    const t = tokenInput.trim();
+    const a = accountInput.trim();
+    if (!t || !a) {
+      setError('Completează atât token-ul, cât și Account ID-ul.');
+      return;
+    }
+    localStorage.setItem('cf_token', t);
+    localStorage.setItem('cf_account', a);
+    setSavedToken(t);
+    setSavedAccount(a);
+    setTokenInput('');
+    setAccountInput('');
     setNeedKey(false);
-    setError('');
+    setError('Cheia a fost salvată. Apasă din nou Generează.');
   }
 
   function clearKey() {
     localStorage.removeItem('cf_token');
     localStorage.removeItem('cf_account');
-    setUserToken('');
-    setUserAccount('');
-    setHasSavedKey(false);
+    setSavedToken('');
+    setSavedAccount('');
   }
 
-  function download() {
-    const a = document.createElement('a');
-    a.href = result;
-    a.download = 'hl-studio.png';
-    a.click();
+  async function generate() {
+    if (!image) return setError('Încarcă mai întâi o poză cu mâna.');
+    if (!text.trim()) return setError('Descrie unghiile dorite.');
+
+    setLoading(true);
+    setError('');
+    setNeedKey(false);
+
+    const headers = { 'Content-Type': 'application/json' };
+    if (savedToken && savedAccount) {
+      headers['x-cf-token'] = savedToken;
+      headers['x-cf-account'] = savedAccount;
+    }
+
+    try {
+      const res = await fetch('/api/edit', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          image,
+          prompt: buildPrompt({ shape, length, finish, art, color }, text.trim()),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.quota) setNeedKey(true);
+        setError(data.error || 'A apărut o eroare. Încearcă din nou.');
+        return;
+      }
+      setResult(data.image);
+    } catch {
+      setError('Conexiunea a eșuat. Încearcă din nou.');
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
-    <main className="layout">
+    <main className="page">
       <header className="header">
-        <h1>HL Studio</h1>
+        <p className="eyebrow">Atelier de unghii</p>
+        <h1 className="title">HL Studio</h1>
         <p className="credit">by hhul.albertt</p>
       </header>
 
-      <section className="panel">
+      <section className="card">
         <h2>1. Încarcă poza cu mâna</h2>
         <label className="dropzone">
-          {image ? <img src={image} alt="Mâna ta" className="preview" /> : <span>Apasă aici pentru a alege o poză</span>}
-          <input type="file" accept="image/*" onChange={onFile} hidden />
+          <input type="file" accept="image/*" hidden onChange={handleFile} />
+          {image ? <img src={image} alt="Mâna ta" /> : <span>Apasă aici pentru a alege o poză</span>}
         </label>
       </section>
 
-      <section className="panel">
+      <section className="card">
         <h2>2. Alege stilul</h2>
+
         <h3>Forma</h3>
-        <Chips options={SHAPES} value={opts.shape} onChange={(v) => setOpt('shape', v)} />
+        <div className="chips">
+          {SHAPES.map((s) => (
+            <button key={s} type="button" className={`chip ${shape === s ? 'active' : ''}`} onClick={() => setShape(s)}>
+              {s}
+            </button>
+          ))}
+        </div>
+
         <h3>Lungime</h3>
-        <Chips options={LENGTHS} value={opts.length} onChange={(v) => setOpt('length', v)} />
+        <div className="chips">
+          {LENGTHS.map((l) => (
+            <button key={l} type="button" className={`chip ${length === l ? 'active' : ''}`} onClick={() => setLength(l)}>
+              {l}
+            </button>
+          ))}
+        </div>
+
         <h3>Finisaj</h3>
-        <Chips options={FINISHES} value={opts.finish} onChange={(v) => setOpt('finish', v)} />
+        <div className="chips">
+          {FINISHES.map((f) => (
+            <button key={f} type="button" className={`chip ${finish === f ? 'active' : ''}`} onClick={() => setFinish(f)}>
+              {f}
+            </button>
+          ))}
+        </div>
+
         <h3>Nail art</h3>
-        <Chips options={ART} value={opts.art} onChange={(v) => setOpt('art', v)} />
-        <h3>Culoare</h3>
+        <div className="chips">
+          {ART.map((a) => (
+            <button key={a} type="button" className={`chip ${art === a ? 'active' : ''}`} onClick={() => setArt(a)}>
+              {a}
+            </button>
+          ))}
+        </div>
+
+        <h3>Culoare (opțional)</h3>
         <div className="swatches">
           {COLORS.map((c) => (
             <button
               key={c}
               type="button"
-              className={`swatch ${opts.color === c ? 'active' : ''}`}
+              className={`swatch ${color === c ? 'active' : ''}`}
               style={{ background: c }}
-              onClick={() => setOpt('color', opts.color === c ? '' : c)}
+              onClick={() => setColor(color === c ? null : c)}
               aria-label={`Culoare ${c}`}
             />
           ))}
         </div>
       </section>
 
-      <section className="panel chat">
+      <section className="card">
         <h2>3. Descrie unghiile dorite</h2>
         <textarea
-          className="chat-input"
-          rows={3}
+          className="input"
           placeholder="Ex: unghii albe cu fulgi de nea și un gingerbread pe unghia din mijloc"
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
-        <button className="btn primary" disabled={loading || !image} onClick={() => generate(image)}>
+        <button className="btn-primary" onClick={generate} disabled={loading}>
           {loading ? 'Se generează...' : 'Generează'}
         </button>
-      </section>
 
-      {error && (
-        <div className="error">
-          <p>{error}</p>
-        </div>
-      )}
+        {error && <p className="error">{error}</p>}
 
-      {needKey && (
-        <section className="key-panel">
-          <p>Adaugă propriul tău token Cloudflare ca să continui. Costurile sunt ale contului tău, iar cheia rămâne doar în browserul tău.</p>
-          <input placeholder="Cloudflare API Token" value={userToken} onChange={(e) => setUserToken(e.target.value)} />
-          <input placeholder="Cloudflare Account ID" value={userAccount} onChange={(e) => setUserAccount(e.target.value)} />
-          <button className="btn primary" onClick={saveKey} disabled={!userToken.trim() || !userAccount.trim()}>
-            Salvează și continuă
-          </button>
-          <details>
-            <summary>De unde iau tokenul?</summary>
-            <ol>
-              <li>Creează un cont gratuit pe <a href="https://dash.cloudflare.com" target="_blank" rel="noreferrer">dash.cloudflare.com</a>.</li>
-              <li><strong>Account ID</strong>: îl vezi pe pagina principală a dashboard-ului, în partea dreaptă.</li>
-              <li><strong>Token</strong>: My Profile → API Tokens → Create Token → Create Custom Token. Adaugă permisiunea <em>Account → Workers AI → Edit</em>, apoi creează tokenul și copiază-l. Se afișează o singură dată.</li>
-            </ol>
-            <p>Nu trimite tokenul nimănui.</p>
-          </details>
-        </section>
-      )}
-
-      {result && (
-        <section className="panel result-panel">
-          <h2>Rezultat</h2>
-          <div className="result">
+        {result && (
+          <div className="result-wrap">
             <img src={result} alt="Rezultat" />
             <span className="watermark">by hhul.albertt</span>
           </div>
-          <div className="result-actions">
-            <button className="btn" onClick={download}>Descarcă</button>
-            <button className="btn primary" disabled={loading} onClick={() => generate(result)}>
-              Modifică în continuare
-            </button>
-          </div>
+        )}
+      </section>
+
+      {needKey && (
+        <section className="key-panel">
+          <h2>Limita zilnică a site-ului a fost atinsă</h2>
+          <p>
+            Poți continua folosind propria cheie Cloudflare. Costurile sunt suportate de tine, iar cheia rămâne
+            salvată doar în acest browser.
+          </p>
+          <p>
+            Cum o obții: deschide{' '}
+            <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer">
+              API Tokens
+            </a>
+            , apasă Create Token și alege șablonul „Workers AI”. Account ID-ul îl găsești în dashboard-ul Cloudflare,
+            în partea dreaptă.
+          </p>
+          <input
+            className="input"
+            placeholder="API Token Cloudflare"
+            value={tokenInput}
+            onChange={(e) => setTokenInput(e.target.value)}
+          />
+          <input
+            className="input"
+            placeholder="Account ID Cloudflare"
+            value={accountInput}
+            onChange={(e) => setAccountInput(e.target.value)}
+          />
+          <button className="btn-primary" onClick={saveKey}>
+            Salvează și continuă
+          </button>
         </section>
       )}
 
-      {hasSavedKey && (
-        <footer className="key-footer">
-          <button className="btn small" onClick={clearKey}>Șterge cheia salvată</button>
-        </footer>
-      )}
+      <footer className="footer">
+        {savedToken ? (
+          <>
+            <p className="muted">Folosești cheia ta salvată în acest browser.</p>
+            <button className="btn-ghost" onClick={clearKey}>
+              Șterge cheia salvată
+            </button>
+          </>
+        ) : (
+          <p className="muted">HL Studio · by hhul.albertt</p>
+        )}
+      </footer>
     </main>
   );
 }
