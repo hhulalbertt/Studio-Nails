@@ -3,84 +3,124 @@ export const maxDuration = 60;
 
 const MODEL = '@cf/black-forest-labs/flux-2-klein-9b';
 
-export async function POST(req) {
-  try {
-    const body = await req.json();
-    const imageB64 = body.imageBase64 || body.image;
-    const prompt = body.prompt;
+function dataUrlToBlob(dataUrl) {
+  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(dataUrl || '');
+  if (!match) return null;
+  return new Blob([Buffer.from(match[2], 'base64')], { type: match[1] });
+}
 
-    if (!imageB64 || !prompt) {
-      return Response.json({ error: 'Lipsesc poza sau descrierea.' }, { status: 400 });
+function isQuotaError(text) {
+  const t = (text || '').toLowerCase();
+  return t.includes('3036') || t.includes('daily free allocation');
+}
+
+function isSafetyError(text) {
+  return (text || '').toLowerCase().includes('flagged');
+}
+
+async function callCloudflare(token, accountId, prompt, imageBlob) {
+  const form = new FormData();
+  form.append('prompt', prompt);
+  form.append('input_image_0', imageBlob, 'hand.jpg');
+
+  const res = await fetch(
+    `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${MODEL}`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
     }
+  );
 
-    // Cheia vizitatorului are prioritate; dacă lipsește, se folosește cheia site-ului din Vercel
-    const token = req.headers.get('x-cf-token')?.trim() || process.env.CLOUDFLARE_API_TOKEN;
-    const accountId = req.headers.get('x-cf-account')?.trim() || process.env.CLOUDFLARE_ACCOUNT_ID;
+  const contentType = res.headers.get('content-type') || '';
 
-    if (!token || !accountId) {
-      return Response.json(
-        { error: 'Serviciul nu este configurat momentan. Adaugă un token Cloudflare mai jos.' },
-        { status: 500 }
+  if (contentType.startsWith('image/')) {
+    if (!res.ok) return { ok: false, error: 'Nu am reușit să generez imaginea.' };
+    const buf = Buffer.from(await res.arrayBuffer());
+    return { ok: true, image: `data:${contentType};base64,${buf.toString('base64')}` };
+  }
+
+  const json = await res.json().catch(() => null);
+  const raw = JSON.stringify(json?.errors || json || '');
+
+  if (!res.ok || json?.success === false) {
+    console.error('Cloudflare error:', raw);
+    if (isQuotaError(raw)) return { ok: false, quota: true };
+    if (isSafetyError(raw)) {
+      return {
+        ok: false,
+        error: 'Imaginea sau descrierea a fost marcată de filtrul de siguranță. Încearcă altă poză sau altă descriere.',
+      };
+    }
+    return { ok: false, error: 'Nu am reușit să generez imaginea. Încearcă din nou.' };
+  }
+
+  const b64 = json?.result?.image;
+  if (!b64) return { ok: false, error: 'Modelul nu a returnat nicio imagine. Încearcă din nou.' };
+
+  return {
+    ok: true,
+    image: b64.startsWith('data:') ? b64 : `data:image/png;base64,${b64}`,
+  };
+}
+
+function json(data, status = 200) {
+  return Response.json(data, { status });
+}
+
+export async function POST(request) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: 'Cerere invalidă.' }, 400);
+  }
+
+  const { image, prompt } = body || {};
+  if (!image || !prompt) {
+    return json({ error: 'Lipsește poza sau descrierea.' }, 400);
+  }
+
+  const imageBlob = dataUrlToBlob(image);
+  if (!imageBlob) {
+    return json({ error: 'Poza nu are un format valid.' }, 400);
+  }
+
+  const siteToken = process.env.CLOUDFLARE_API_TOKEN;
+  const siteAccount = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const userToken = request.headers.get('x-cf-token');
+  const userAccount = request.headers.get('x-cf-account');
+
+  if (!siteToken && !userToken) {
+    return json({ error: 'Serviciul nu este configurat. Adaugă o cheie Cloudflare.' }, 500);
+  }
+
+  // 1. Cheia site-ului (din Vercel)
+  if (siteToken && siteAccount) {
+    const attempt = await callCloudflare(siteToken, siteAccount, prompt, imageBlob);
+    if (attempt.ok) return json({ image: attempt.image });
+    if (!attempt.quota) return json({ error: attempt.error }, 502);
+  }
+
+  // 2. Limita site-ului a fost atinsă: încercăm cu cheia vizitatorului
+  if (userToken && userAccount) {
+    const attempt = await callCloudflare(userToken, userAccount, prompt, imageBlob);
+    if (attempt.ok) return json({ image: attempt.image, usingOwnKey: true });
+    if (attempt.quota) {
+      return json(
+        { error: 'Și cheia ta a atins limita gratuită zilnică. Încearcă mâine.', quota: true },
+        429
       );
     }
-
-    const base64 = imageB64.includes(',') ? imageB64.split(',').pop() : imageB64;
-    const imageBytes = Buffer.from(base64, 'base64');
-
-    const form = new FormData();
-    form.append('prompt', prompt);
-    form.append('input_image_0', new Blob([imageBytes], { type: 'image/png' }), 'hand.png');
-
-    const res = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${MODEL}`,
-      {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: form,
-      }
-    );
-
-    const contentType = res.headers.get('content-type') || '';
-
-    if (res.ok && contentType.startsWith('image/')) {
-      const buf = Buffer.from(await res.arrayBuffer());
-      return Response.json({ image: `data:${contentType};base64,${buf.toString('base64')}` });
-    }
-
-    const raw = await res.text();
-    let json = null;
-    try {
-      json = JSON.parse(raw);
-    } catch {
-      json = null;
-    }
-
-    if (!res.ok || json?.success === false) {
-      const firstError = json?.errors?.[0];
-
-      // Cota gratuită zilnică epuizată (codul 3036)
-      if (firstError?.code === 3036 || /3036|daily free allocation/i.test(raw)) {
-        return Response.json(
-          {
-            quota: true,
-            error:
-              'Limita zilnică de generări a site-ului a fost atinsă. Poți continua adăugând propriul tău token Cloudflare. Costurile sunt ale contului tău, iar cheia rămâne doar în browserul tău.',
-          },
-          { status: 429 }
-        );
-      }
-
-      const msg = firstError?.message || 'Eroare de la Cloudflare. Încearcă din nou.';
-      return Response.json({ error: msg }, { status: 500 });
-    }
-
-    const b64 = json?.result?.image;
-    if (!b64) {
-      return Response.json({ error: 'Cloudflare nu a returnat o imagine.' }, { status: 500 });
-    }
-
-    return Response.json({ image: `data:image/png;base64,${b64}` });
-  } catch (err) {
-    return Response.json({ error: 'A apărut o eroare neașteptată.' }, { status: 500 });
+    return json({ error: attempt.error }, 502);
   }
+
+  // 3. Nu există cheie disponibilă: cerem vizitatorului să adauge una
+  return json(
+    {
+      error: 'Limita zilnică gratuită a site-ului a fost atinsă. Poți continua adăugând propria cheie Cloudflare.',
+      quota: true,
+    },
+    429
+  );
 }
